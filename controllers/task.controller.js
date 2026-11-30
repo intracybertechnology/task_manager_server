@@ -13,8 +13,9 @@ const listTasks = asyncHandler(async (req, res) => {
 });
 
 const getMyTasks = asyncHandler(async (req, res) => {
-  const tasks = await taskService.getMyTasks(req.user.id, req.query);
-  res.status(200).json({ success: true, data: tasks });
+  // Returns { items, page, limit, total, total_pages }.
+  const data = await taskService.getMyTasks(req.user.id, req.query);
+  res.status(200).json({ success: true, data });
 });
 
 const getMyToday = asyncHandler(async (req, res) => {

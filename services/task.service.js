@@ -140,6 +140,7 @@ const createTask = async (data, user) => {
 const listTasks = async (user, query = {}) => {
   const { status, priority, project_id, search, overdue } = query;
   const where = { is_archived: false };
+  let eligible = [];
 
   if (priority) where.priority = priority;
   if (project_id) where.project_id = project_id;
@@ -178,10 +179,8 @@ const listTasks = async (user, query = {}) => {
   ];
 
   if (user.role === 'ADMIN') {
-    return await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
-  }
-
-  if (user.role === 'MANAGER') {
+    eligible = await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
+  } else if (user.role === 'MANAGER') {
     // Managers see tasks they created or tasks assigned to employees in their scope
     const teamMembers = await ManagerEmployeeAccess.findAll({
       where: { manager_id: user.id },
@@ -190,19 +189,85 @@ const listTasks = async (user, query = {}) => {
     const teamIds = teamMembers.map(t => t.employee_id);
 
     const tasks = await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
-    return tasks.filter(t => t.created_by === user.id || t.assignees.some(a => teamIds.includes(a.employee_id)));
+    eligible = tasks.filter(t => t.created_by === user.id || t.assignees.some(a => teamIds.includes(a.employee_id)));
+  } else {
+    // Employee: returns tasks assigned to them
+    const tasks = await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
+    eligible = tasks.filter(t => t.assignees.some(a => a.employee_id === user.id));
   }
 
-  // Employee: returns tasks assigned to them
-  const tasks = await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
-  return tasks.filter(t => t.assignees.some(a => a.employee_id === user.id));
+  // A per-task summary of individual assignee progress. The task has no single
+  // status: the summary is counts, never one status standing for everyone.
+  const summarise = (t) => {
+    const list = (t.assignees || []).map((a) => a.status);
+    const counts = { total: list.length, completed: 0, in_progress: 0, todo: 0, on_hold: 0, missed: 0, cancelled: 0 };
+    list.forEach((s) => {
+      if (s === 'COMPLETED') counts.completed++;
+      else if (s === 'IN_PROGRESS') counts.in_progress++;
+      else if (s === 'ON_HOLD') counts.on_hold++;
+      else if (s === 'MISSED') counts.missed++;
+      else if (s === 'CANCELLED') counts.cancelled++;
+      else counts.todo++;
+    });
+    const open = counts.total - counts.cancelled;
+    counts.percent = open ? Math.round((counts.completed / open) * 100) : 0;
+    return counts;
+  };
+
+  // Optional paging. Without `page`, the response stays a plain array so older
+  // callers (and a manager's task list) keep working unchanged.
+  if (query.page === undefined && query.limit === undefined) return eligible;
+
+  const sort = ['title', 'priority', 'date', 'progress'].includes(query.sort) ? query.sort : 'date';
+  const dir = query.dir === 'desc' ? 'desc' : 'asc';
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+  const PRIORITY_RANK = { URGENT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+  const key = (t) => {
+    if (sort === 'title') return String(t.title || '').toLowerCase();
+    if (sort === 'priority') return PRIORITY_RANK[t.priority] ?? 9;
+    if (sort === 'progress') return summarise(t).percent;
+    return t.task_date || t.due_date || '9999-12-31';
+  };
+  const sorted = [...eligible].sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    const cmp = typeof ka === 'number' && typeof kb === 'number' ? ka - kb : String(ka).localeCompare(String(kb));
+    return dir === 'desc' ? -cmp : cmp;
+  });
+
+  const total = sorted.length;
+  const start = (page - 1) * limit;
+  return {
+    items: sorted.slice(start, start + limit).map((t) => ({ ...t.toJSON(), progress: summarise(t) })),
+    page,
+    limit,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / limit)),
+  };
 };
 
 const getMyTasks = async (userId, query = {}) => {
-  const { status } = query;
+  const { status, search, scope } = query;
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+  const sort = ['title', 'status', 'due', 'source', 'assigned_by'].includes(query.sort) ? query.sort : 'due';
+  const dir = query.dir === 'desc' ? 'desc' : 'asc';
+
+  const OPEN = ['TODO', 'IN_PROGRESS', 'ON_HOLD', 'MISSED'];
   const assigneeWhere = { employee_id: userId };
-  if (status) {
+
+  // Scope decides which statuses are included:
+  //   open    (default) active work: everything except COMPLETED and CANCELLED
+  //   closed  completed and cancelled only — the history
+  //   all     everything
+  // An explicit `status` wins over the scope.
+  if (status && status !== 'ALL') {
     assigneeWhere.status = status;
+  } else if (scope === 'closed') {
+    assigneeWhere.status = { [Op.in]: ['COMPLETED', 'CANCELLED'] };
+  } else if (scope !== 'all') {
+    assigneeWhere.status = { [Op.in]: OPEN };
   }
 
   const assignments = await TaskAssignee.findAll({
@@ -240,17 +305,64 @@ const getMyTasks = async (userId, query = {}) => {
     order: [['createdAt', 'DESC']],
   });
 
-  return assignments.map(a => ({
-    assignment_id: a.id,
-    assignment_status: a.status,
-    assigned_at: a.assigned_at,
-    // The person who made THIS assignment. Usually the same as task.creator,
-    // but not when someone else added this employee later.
-    assigned_by: a.assigner,
-    completed_at: a.completed_at,
-    task: a.task,
-    status_histories: a.statusHistories,
-  }));
+  // Sort in memory rather than in SQL: the sortable fields live partly on the
+  // task (title, due) and partly on the assignment (status, source), and the
+  // per-user set is small. Pagination still happens here, after the sort.
+  const rank = { MISSED: 0, TODO: 1, IN_PROGRESS: 2, ON_HOLD: 3, COMPLETED: 4, CANCELLED: 5 };
+  const key = (a) => {
+    const t = a.task || {};
+    const src = t.reassigned_from ? 'reassigned' : t.task_type === 'RECURRING' || t.auto_generated ? 'recurring' : 'assigned';
+    switch (sort) {
+      case 'title': return String(t.title || '').toLowerCase();
+      case 'status': return rank[a.status] ?? 9;
+      case 'source': return src;
+      case 'assigned_by': return String(a.assigner?.first_name || '').toLowerCase();
+      case 'due':
+      default: return t.due_date || t.task_date || '9999-12-31';
+    }
+  };
+
+  let rows = assignments;
+  if (search && String(search).trim()) {
+    const q = String(search).trim().toLowerCase();
+    rows = rows.filter((a) => {
+      const t = a.task || {};
+      return (
+        String(t.title || '').toLowerCase().includes(q) ||
+        String(t.description || '').toLowerCase().includes(q) ||
+        String(t.project?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }
+
+  rows = [...rows].sort((x, y) => {
+    const kx = key(x);
+    const ky = key(y);
+    const cmp = typeof kx === 'number' && typeof ky === 'number' ? kx - ky : String(kx).localeCompare(String(ky));
+    return dir === 'desc' ? -cmp : cmp;
+  });
+
+  const total = rows.length;
+  const start = (page - 1) * limit;
+  const pageRows = rows.slice(start, start + limit);
+
+  return {
+    items: pageRows.map(a => ({
+      assignment_id: a.id,
+      assignment_status: a.status,
+      assigned_at: a.assigned_at,
+      // The person who made THIS assignment. Usually the same as task.creator,
+      // but not when someone else added this employee later.
+      assigned_by: a.assigner,
+      completed_at: a.completed_at,
+      task: a.task,
+      status_histories: a.statusHistories,
+    })),
+    page,
+    limit,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / limit)),
+  };
 };
 
 // Today's tasks for one person, split by where they came from.
