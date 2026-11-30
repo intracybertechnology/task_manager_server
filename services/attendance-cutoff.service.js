@@ -13,7 +13,7 @@ const { Attendance, AttendanceException, CompanyOffDay, User } = require('../mod
 const { logAudit } = require('./audit.service');
 const clock = require('../utils/clock');
 const jobs = require('./jobs.service');
-const { CUTOFF_HOUR, CUTOFF_MINUTE } = require('./attendance-status.service');
+const { CUTOFF_HOUR, CUTOFF_MINUTE, statusColumns } = require('./attendance-status.service');
 
 const runCutoff = async (now = new Date()) => {
   const date = clock.companyToday(now);
@@ -51,7 +51,13 @@ const runCutoff = async (now = new Date()) => {
   for (const employee_id of toAbsent) {
     const [record, created] = await Attendance.findOrCreate({
       where: { employee_id, date },
-      defaults: { employee_id, date, marked_at: now, source: 'SYSTEM', cutoff_auto: true, absence_reason: 'CUTOFF' },
+      defaults: {
+        employee_id,
+        date,
+        marked_at: now,
+        source: 'SYSTEM',
+        ...statusColumns('ABSENT', 'SYSTEM', { at: now }),
+      },
     });
     if (!created) continue;
     written++;

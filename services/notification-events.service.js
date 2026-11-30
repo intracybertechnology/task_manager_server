@@ -101,6 +101,19 @@ const attendanceStatusChanged = safe(async ({ admin, employee, status }) => {
   });
 });
 
+// An admin removed an absence that had been set for this person on a date
+// (from the Today board or by the cutoff). They are told so they can mark
+// themselves present if the date is still open.
+const attendanceAbsenceRemoved = safe(async ({ admin, employee, date }) => {
+  await notifyUser({
+    userId: employee.id,
+    type: 'ATTENDANCE_STATUS_CHANGED',
+    title: `Your absence for ${date} was removed`,
+    body: `Removed by ${nameOf(admin)}. Mark yourself present if you have not already.`,
+    link: null,
+  });
+});
+
 // Recurring tasks were generated for today. One notification per person,
 // sent only after the tasks are committed.
 const templateGenerated = safe(async ({ template, task, employeeIds }) => {
@@ -213,6 +226,7 @@ module.exports = {
   tasksMissed,
   attendanceMarked,
   attendanceStatusChanged,
+  attendanceAbsenceRemoved,
   templateGenerated,
   loginDigest,
 };

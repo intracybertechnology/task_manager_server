@@ -49,6 +49,29 @@ const Attendance = sequelize.define('Attendance', {
     type: DataTypes.STRING(16),
     allowNull: true,
   },
+  // The single source of truth for what this row means (migration 012).
+  // PRESENT | ABSENT | LEAVE | HALF_DAY. NOT_YET and OFF are computed, not stored.
+  // Every writer must set status and status_source: both are NOT NULL.
+  status: {
+    type: DataTypes.ENUM('PRESENT', 'ABSENT', 'LEAVE', 'HALF_DAY'),
+    allowNull: false,
+  },
+  status_source: {
+    type: DataTypes.ENUM('SELF', 'ADMIN', 'SYSTEM'),
+    allowNull: false,
+  },
+  status_by: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
+  status_at: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  status_reason: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
 }, {
   tableName: 'attendance',
   timestamps: true,

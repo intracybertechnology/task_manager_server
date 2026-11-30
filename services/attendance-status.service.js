@@ -6,6 +6,7 @@
 //  - On a company off day nobody marks and nobody is absent: everyone is OFF.
 //    The cutoff job does not run on off days.
 //  - An explicit admin exception (leave / half-day / absent) wins over a self-mark.
+//  - An Absent set by an admin from the board applies at once, also before the cutoff.
 //  - Before the 11:55 cutoff, an unmarked person today is NOT_YET.
 //  - From 11:55 the cutoff job writes a SYSTEM absence. That absence sticks:
 //    only an admin can change it. A self-mark cannot override a SYSTEM absence.
@@ -98,20 +99,96 @@ const loadAttendanceInputs = async (start, end, employeeIds = null) => {
   return { markMap, exceptionMap, offDaySet };
 };
 
-// A stored row only counts as "present" if it is not an un-overridden cutoff absence.
-const isPresentRow = (row) => Boolean(row) && !(row.cutoff_auto && row.source === 'SYSTEM');
+// A row IS an absence when it carries an absence_reason ('CUTOFF' or 'ADMIN');
+// every other row is a presence. Testing that one column, rather than the
+// combination (cutoff_auto, source), matters: the combination differs depending
+// on who wrote the row (an admin's absence has source ADMIN, the cutoff's has
+// SYSTEM), and keying on both made admin absences look like presences once the
+// migration rewrote source from status.
+const isStickyAbsence = (row) => Boolean(row) && Boolean(row.absence_reason);
+// A stored row only counts as "present" if it is not an absence.
+const isPresentRow = (row) => Boolean(row) && !row.absence_reason;
 
-const isStickyAbsence = (row) => Boolean(row) && row.cutoff_auto && row.source === 'SYSTEM';
+// An Absent set by an admin from the board is stored as a sticky attendance row
+// (see setStatus), not as an exception row. To the rule it is the same decision,
+// so the person is absent from the moment the admin sets it, not only from the cutoff.
+const isAdminAbsence = (row) => isStickyAbsence(row) && row.absence_reason === 'ADMIN';
+
+// One place that fills the `status` columns for an attendance row. Since migration
+// 012, status and status_source are NOT NULL, so every write to `attendance` must
+// include them or Postgres refuses the row. Keep the old columns in step here too:
+// the CHECK constraint requires cutoff_auto and absence_reason to agree with status.
+//   status: PRESENT | ABSENT | LEAVE | HALF_DAY     source: SELF | ADMIN | SYSTEM
+const statusColumns = (status, source, { by = null, at = null, reason = null } = {}) => ({
+  status,
+  status_source: source,
+  status_by: by,
+  status_at: at || new Date(),
+  status_reason: reason,
+  // The old encoding, derived so the two never disagree.
+  cutoff_auto: status !== 'PRESENT',
+  absence_reason: status === 'PRESENT' ? null : source === 'SYSTEM' ? 'CUTOFF' : 'ADMIN',
+});
 
 const statusFor = ({ date, today, mark, exceptionType, isOffDay, cutoffPassed }) =>
   computeStatus({
     date,
     today,
     attendance: isPresentRow(mark) ? mark : null,
-    exceptionType,
+    exceptionType: exceptionType || (isAdminAbsence(mark) ? 'ABSENT' : null),
     isOffDay,
     cutoffPassed,
   });
+
+// An absence can be recorded in either of two tables, depending on where the
+// decision was made:
+//   attendance_exceptions  - the "Individual Absences" tab (admin), type ABSENT
+//   attendance             - the Today board (admin, absence_reason ADMIN) and
+//                            the 11:55 cutoff job (absence_reason CUTOFF)
+// Readers that only look at one of them silently miss the other, so anything
+// that asks "was this person absent on this date" must merge both.
+//
+// Returns employee_id -> date -> { type: 'ABSENT', ... }, in the shape of the
+// exception map those readers already consume. A real exception row wins if both
+// exist for one person-day (it carries the admin's reason and who recorded it).
+// `includeCutoff` defaults to true: a cutoff absence is as real an absence as
+// an admin-set one for reporting purposes.
+const loadAbsenceMap = async (start, end, { includeCutoff = true } = {}) => {
+  const [exceptions, attendance] = await Promise.all([
+    AttendanceException.findAll({
+      where: { date: { [Op.between]: [start, end] } },
+      attributes: ['employee_id', 'date', 'type', 'reason', 'marked_by'],
+    }),
+    Attendance.findAll({
+      where: { date: { [Op.between]: [start, end] }, absence_reason: { [Op.in]: ['CUTOFF', 'ADMIN'] } },
+      attributes: ['employee_id', 'date', 'absence_reason', 'cutoff_override_by', 'cutoff_override_at'],
+    }),
+  ]);
+
+  const map = {};
+  const put = (employee_id, date, entry) => {
+    map[employee_id] = map[employee_id] || {};
+    map[employee_id][date] = entry;
+  };
+
+  // Absence rows first, so a real exception row (added after) takes precedence.
+  attendance.forEach((r) => {
+    const isAdminSet = r.absence_reason === 'ADMIN';
+    if (!isAdminSet && !includeCutoff) return;
+    put(r.employee_id, r.date, {
+      type: 'ABSENT',
+      reason: null,
+      marked_by: isAdminSet ? r.cutoff_override_by : null,
+      origin: isAdminSet ? 'BOARD' : 'CUTOFF',
+      recorded_at: isAdminSet ? r.cutoff_override_at : null,
+    });
+  });
+  exceptions.forEach((e) => {
+    put(e.employee_id, e.date, { type: e.type, reason: e.reason, marked_by: e.marked_by, origin: 'EXCEPTION' });
+  });
+
+  return map;
+};
 
 const getMyToday = async (user, now = new Date()) => {
   const today = clock.companyToday(now);
@@ -171,6 +248,7 @@ const markMe = async (user, now = new Date()) => {
     date: today,
     marked_at: now,
     source: 'SELF',
+    ...statusColumns('PRESENT', 'SELF', { at: now }),
   });
 
   await logAudit({
@@ -205,11 +283,8 @@ const setStatus = async (adminUser, { employee_id, date, status, reason }, now =
 
   if (status === 'PRESENT') {
     if (row) {
-      row.source = row.cutoff_auto ? 'SYSTEM' : row.source === 'SYSTEM' ? 'ADMIN' : row.source;
-      row.cutoff_auto = false;
-      row.absence_reason = null;
-      row.cutoff_override_by = adminUser.id;
-      row.cutoff_override_at = now;
+      row.source = 'ADMIN';
+      Object.assign(row, statusColumns('PRESENT', 'ADMIN', { by: adminUser.id, at: now }));
       await row.save();
     } else {
       await Attendance.create({
@@ -219,16 +294,16 @@ const setStatus = async (adminUser, { employee_id, date, status, reason }, now =
         source: 'ADMIN',
         cutoff_override_by: adminUser.id,
         cutoff_override_at: now,
+        ...statusColumns('PRESENT', 'ADMIN', { by: adminUser.id, at: now }),
       });
     }
     await AttendanceException.destroy({ where: { employee_id, date } });
   } else if (status === 'ABSENT') {
     if (row) {
       row.source = 'SYSTEM';
-      row.cutoff_auto = true;
-      row.absence_reason = 'ADMIN';
       row.cutoff_override_by = adminUser.id;
       row.cutoff_override_at = now;
+      Object.assign(row, statusColumns('ABSENT', 'ADMIN', { by: adminUser.id, at: now }));
       await row.save();
     } else {
       await Attendance.create({
@@ -236,15 +311,16 @@ const setStatus = async (adminUser, { employee_id, date, status, reason }, now =
         date,
         marked_at: now,
         source: 'SYSTEM',
-        cutoff_auto: true,
-        absence_reason: 'ADMIN',
         cutoff_override_by: adminUser.id,
         cutoff_override_at: now,
+        ...statusColumns('ABSENT', 'ADMIN', { by: adminUser.id, at: now }),
       });
     }
   } else {
-    // LEAVE / HALF_DAY live in attendance_exceptions, the existing admin table.
-    await Attendance.destroy({ where: { employee_id, date } });
+    // LEAVE / HALF_DAY also live in attendance_exceptions (the existing admin
+    // table), but the attendance row must carry the same status: the board reads
+    // attendance, the timeline reads both, and a stale PRESENT row would show the
+    // person as present on the board.
     await AttendanceException.findOrCreate({
       where: { employee_id, date },
       defaults: { employee_id, date, type: status, reason: reason || null, marked_by: adminUser.id },
@@ -253,6 +329,23 @@ const setStatus = async (adminUser, { employee_id, date, status, reason }, now =
       { type: status, reason: reason !== undefined ? reason || null : null, marked_by: adminUser.id },
       { where: { employee_id, date } }
     );
+    if (row) {
+      row.source = 'ADMIN';
+      row.cutoff_override_by = adminUser.id;
+      row.cutoff_override_at = now;
+      Object.assign(row, statusColumns(status, 'ADMIN', { by: adminUser.id, at: now, reason: reason || null }));
+      await row.save();
+    } else {
+      await Attendance.create({
+        employee_id,
+        date,
+        marked_at: now,
+        source: 'ADMIN',
+        cutoff_override_by: adminUser.id,
+        cutoff_override_at: now,
+        ...statusColumns(status, 'ADMIN', { by: adminUser.id, at: now, reason: reason || null }),
+      });
+    }
   }
 
   await logAudit({
@@ -400,6 +493,10 @@ module.exports = {
   computeStatus,
   isStickyAbsence,
   isPresentRow,
+  isAdminAbsence,
+  statusColumns,
+  statusFor,
+  loadAbsenceMap,
   isPastCutoff,
   loadAttendanceInputs,
   getMyToday,

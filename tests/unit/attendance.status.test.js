@@ -2,7 +2,7 @@
 // Run: node tests/unit/attendance.status.test.js
 
 const assert = require('assert');
-const { computeStatus, isPastCutoff, isStickyAbsence } = require('../../services/attendance-status.service');
+const { computeStatus, isPastCutoff, isStickyAbsence, statusFor } = require('../../services/attendance-status.service');
 
 let passed = 0;
 let failed = 0;
@@ -90,18 +90,75 @@ test('12:30 is past the cutoff', () => {
 });
 
 // ── sticky absences block the employee, with an accurate reason ──────────────
-const sticky = { source: 'SYSTEM', cutoff_auto: true };
+// An absence is a row carrying an absence_reason. Source/cutoff_auto are NOT
+// used: an admin's absence has source ADMIN, the cutoff's has SYSTEM, and the
+// old rule required SYSTEM, so admin absences were read as presences.
 test('cutoff absence is sticky', () => {
-  assert.strictEqual(isStickyAbsence({ ...sticky, absence_reason: 'CUTOFF' }), true);
+  assert.strictEqual(isStickyAbsence({ source: 'SYSTEM', cutoff_auto: true, absence_reason: 'CUTOFF' }), true);
 });
 test('admin-set absence is sticky', () => {
-  assert.strictEqual(isStickyAbsence({ ...sticky, absence_reason: 'ADMIN' }), true);
+  assert.strictEqual(isStickyAbsence({ source: 'SYSTEM', cutoff_auto: true, absence_reason: 'ADMIN' }), true);
+});
+test('admin-set absence is sticky even when source is ADMIN', () => {
+  assert.strictEqual(isStickyAbsence({ source: 'ADMIN', cutoff_auto: true, absence_reason: 'ADMIN' }), true);
 });
 test('a self-mark is not sticky', () => {
-  assert.strictEqual(isStickyAbsence({ source: 'SELF', cutoff_auto: false }), false);
+  assert.strictEqual(isStickyAbsence({ source: 'SELF', cutoff_auto: false, absence_reason: null }), false);
 });
 test('a present row is not sticky', () => {
-  assert.strictEqual(isStickyAbsence({ source: 'SYSTEM', cutoff_auto: false }), false);
+  assert.strictEqual(isStickyAbsence({ source: 'SYSTEM', cutoff_auto: false, absence_reason: null }), false);
+});
+
+// ── statusFor: the whole row, as the board and the employee button see it ─────
+// Regression: an Absent set by an admin before the cutoff was saved, but the
+// board still showed the person as NOT_YET and the employee could still see a
+// "Mark Present" button.
+const selfMark = { source: 'SELF', cutoff_auto: false, absence_reason: null };
+const cutoffRow = { source: 'SYSTEM', cutoff_auto: true, absence_reason: 'CUTOFF' };
+// The board writes source SYSTEM for an admin absence; the migration derives
+// source from status, which makes it ADMIN. Both must work.
+const adminAbsentRow = { source: 'SYSTEM', cutoff_auto: true, absence_reason: 'ADMIN' };
+const adminAbsentRowMigrated = { source: 'ADMIN', cutoff_auto: true, absence_reason: 'ADMIN' };
+const adminPresentRow = { source: 'SYSTEM', cutoff_auto: false, absence_reason: null };
+
+test('admin set Absent before the cutoff -> ABSENT (not NOT_YET)', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminAbsentRow }), 'ABSENT');
+});
+
+test('admin set Absent with source ADMIN (after the migration) -> ABSENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminAbsentRowMigrated }), 'ABSENT');
+});
+
+test('admin set Absent after the cutoff -> ABSENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminAbsentRow, cutoffPassed: true }), 'ABSENT');
+});
+
+test('cutoff absence before the cutoff (cannot happen) -> NOT_YET, never PRESENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: cutoffRow }), 'NOT_YET');
+});
+
+test('cutoff absence after the cutoff -> ABSENT, never PRESENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: cutoffRow, cutoffPassed: true }), 'ABSENT');
+});
+
+test('self mark -> PRESENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: selfMark }), 'PRESENT');
+});
+
+test('admin set Present over a cutoff absence -> PRESENT', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminPresentRow }), 'PRESENT');
+});
+
+test('nothing recorded before the cutoff -> NOT_YET', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: null }), 'NOT_YET');
+});
+
+test('leave still wins over an admin-set Absent row', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminAbsentRow, exceptionType: 'LEAVE' }), 'LEAVE');
+});
+
+test('off day still wins over an admin-set Absent row', () => {
+  assert.strictEqual(statusFor({ date: base.date, today: base.today, mark: adminAbsentRow, isOffDay: true }), 'OFF');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

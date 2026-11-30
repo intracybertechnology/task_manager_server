@@ -13,6 +13,8 @@ const {
   sequelize,
 } = require('../models');
 const { logAudit } = require('./audit.service');
+const { isPresentRow, isStickyAbsence, isPastCutoff, CUTOFF_HOUR, CUTOFF_MINUTE } = require('./attendance-status.service');
+const clock = require('../utils/clock');
 
 // Verify manager scope for assignees
 const validateManagerScope = async (managerId, employeeIds, userRole) => {
@@ -448,14 +450,27 @@ const getMyToday = async (userId, now = new Date()) => {
   const countable = tasks.filter((t) => t.status !== 'CANCELLED');
   const done = countable.filter((t) => t.status === 'COMPLETED').length;
 
-  const markedToday = await Attendance.findOne({ where: { employee_id: userId, date: today }, attributes: ['id'] });
+  // "Marked" must mean present, not merely "a row exists": an absence (set by an
+  // admin or by the cutoff) is also a row, and used to show as "Attendance marked".
+  // The same rule as the top-bar button decides whether marking is still open.
+  const attendance = await Attendance.findOne({ where: { employee_id: userId, date: today }, attributes: ['source', 'cutoff_auto', 'absence_reason'] });
+  const present = isPresentRow(attendance);
+  const attendanceClosed = !present && (isStickyAbsence(attendance) || isPastCutoff(clock.companyParts(now)));
 
   return {
     date: today,
     recurring: tasks.filter((t) => t.source === 'recurring'),
     assigned: tasks.filter((t) => t.source !== 'recurring'),
     progress: { done, total: countable.length },
-    attendance_marked: Boolean(markedToday),
+    attendance_marked: present,
+    attendance_closed: attendanceClosed,
+    attendance_label: attendanceClosed
+      ? isStickyAbsence(attendance)
+        ? attendance.absence_reason === 'ADMIN'
+          ? 'Absent · set by admin'
+          : 'Absent · admin only'
+        : `Marking closed (${CUTOFF_HOUR}:${String(CUTOFF_MINUTE).padStart(2, '0')})`
+      : null,
   };
 };
 
