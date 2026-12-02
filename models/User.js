@@ -41,6 +41,12 @@ const User = sequelize.define('User', {
     defaultValue: true,
     allowNull: false,
   },
+  // When this person finished (or skipped) the first-time welcome guide.
+  // NULL means they have not: the guide shows on their next sign-in.
+  onboarding_completed_at: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
 }, {
   tableName: 'users',
   timestamps: true,

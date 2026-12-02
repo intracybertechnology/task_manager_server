@@ -20,6 +20,7 @@ const scheduleRoutes = require('./routes/schedule.routes');
 const recurringRoutes = require('./routes/recurring.routes');
 const missedRoutes = require('./routes/missed.routes');
 const taskLibraryRoutes = require('./routes/task-library.routes');
+const onboardingRoutes = require('./routes/onboarding.routes');
 
 const app = express();
 
@@ -61,6 +62,7 @@ app.use(`${API_PREFIX}/work-schedule`, scheduleRoutes);
 app.use(`${API_PREFIX}/task-templates`, recurringRoutes);
 app.use(`${API_PREFIX}/missed`, missedRoutes);
 app.use(`${API_PREFIX}/task-library`, taskLibraryRoutes);
+app.use(`${API_PREFIX}/onboarding`, onboardingRoutes);
 
 // Catch 404 and handle errors
 app.use(notFound);
