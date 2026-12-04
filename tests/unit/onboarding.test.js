@@ -188,17 +188,19 @@ test('the manager guide covers the team duties on top of the daily ones', () => 
   // The shared footer entry.
   for (const role of ROLES) sidebarFor[role].push('/change-password');
 
-  test('read the sidebar as expected (4 employee, 4 manager, 11 admin pages + password)', () => {
+  test('read the sidebar as expected (5 employee, 5 manager, 12 admin pages + password)', () => {
     assert.deepStrictEqual(sidebarFor.EMPLOYEE, [
-      '/employee/today', '/employee/tasks', '/employee/worklog', '/employee/history', '/change-password',
+      '/employee/today', '/employee/tasks', '/employee/worklog', '/employee/history', '/employee/attendance',
+      '/change-password',
     ]);
     assert.deepStrictEqual(sidebarFor.MANAGER, [
-      '/manager/dashboard', '/manager/tasks', '/manager/worklog', '/manager/worklogs', '/change-password',
+      '/manager/dashboard', '/manager/tasks', '/manager/worklog', '/manager/worklogs', '/employee/attendance',
+      '/change-password',
     ]);
     assert.deepStrictEqual(sidebarFor.ADMIN, [
       '/admin/dashboard', '/admin/tasks', '/admin/users', '/admin/departments', '/admin/categories',
-      '/admin/worklogs', '/admin/submission-timeline', '/admin/attendance', '/admin/recurring',
-      '/admin/missed', '/admin/audit-logs', '/change-password',
+      '/admin/worklogs', '/admin/submission-timeline', '/admin/attendance', '/admin/attendance/history',
+      '/admin/recurring', '/admin/missed', '/admin/audit-logs', '/change-password',
     ]);
   });
 

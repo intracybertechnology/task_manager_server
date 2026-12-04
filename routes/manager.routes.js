@@ -8,6 +8,9 @@ router.use(authenticate);
 router.use(authorize('MANAGER', 'ADMIN'));
 
 router.get('/team', managerController.getTeam);
+// Today's punch times for the team. On the manager router, so it is a manager
+// route by construction and cannot end up admin-only by accident.
+router.get('/team/punches', managerController.getTeamPunches);
 router.get('/dashboard', managerController.getDashboard);
 router.get('/worklogs', managerController.getSubmittedWorklogs);
 router.get('/worklogs/:reportId', managerController.getSubmittedReportById);

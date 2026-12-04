@@ -26,15 +26,15 @@ const clock = require('../utils/clock');
 //   link    optional: { label, to }
 
 // ── Employee and manager: the daily routine ───────────────────────────────────
-// Marking attendance comes first, because it is the only one with a deadline
-// in the morning and the only one that cannot be fixed without an admin.
+// Punching in comes first, because it is the only one with a deadline in the
+// morning and the only one that cannot be fixed without an admin.
 const dailySteps = ({ worklogLink }) => [
   {
     key: 'attendance',
-    title: 'Mark yourself present',
+    title: 'Punch in',
     icon: 'CalendarCheck',
-    text: 'Use the button at the top of the screen on every working day. Do it when you start work, in the morning.',
-    note: 'Later in the day the button locks and you are recorded as Absent. Only an admin can change that afterwards.',
+    text: 'Use the Punch In button at the top of the screen on every working day. Do it when you start work, in the morning, and a timer starts.',
+    note: 'Punch out before you leave, and your time at the office for the day is recorded. Later in the day the button locks and you are recorded as Absent. Only an admin can change that afterwards.',
     link: null,
   },
   {
@@ -100,6 +100,14 @@ const employeeTopics = () => [
         note: 'For a task that repeats, the change applies to that day only. Your manager and the admins are told about the change.',
         link: null,
       },
+      {
+        key: 'my-attendance',
+        title: 'My Attendance',
+        icon: 'CalendarCheck',
+        text: 'Your punch in and punch out times for each day, a month at a time, with the time you spent at the office. Breaks are included.',
+        note: 'A day marked Miss-punch means you punched in but did not punch out, so no time was recorded for it.',
+        link: { label: 'Open My Attendance', to: '/employee/attendance' },
+      },
     ],
   },
   {
@@ -109,7 +117,7 @@ const employeeTopics = () => [
         key: 'notifications',
         title: 'Notifications',
         icon: 'Bell',
-        text: 'The bell at the top of the screen lists when a task is assigned to you, when someone comments on your task, and reminders to mark attendance.',
+        text: 'The bell at the top of the screen lists when a task is assigned to you, when someone comments on your task, and reminders to punch in.',
         note: null,
         link: null,
       },
@@ -146,6 +154,14 @@ const managerTopics = () => [
         note: 'A submitted report is locked. Only an admin can correct it.',
         link: { label: 'Open My Daily Worklog', to: '/manager/worklog' },
       },
+      {
+        key: 'my-attendance',
+        title: 'My Attendance',
+        icon: 'CalendarCheck',
+        text: 'Your own punch in and punch out times for each day, a month at a time, with the time you spent at the office. Breaks are included.',
+        note: 'A day marked Miss-punch means you punched in but did not punch out, so no time was recorded for it.',
+        link: { label: 'Open My Attendance', to: '/employee/attendance' },
+      },
     ],
   },
   {
@@ -155,8 +171,8 @@ const managerTopics = () => [
         key: 'team-dashboard',
         title: 'Team Dashboard',
         icon: 'LayoutDashboard',
-        text: 'One view of your team: how many people, tasks in progress, overdue tasks, and who has submitted a report today.',
-        note: 'The people listed are those an admin has added to your team.',
+        text: 'One view of your team: how many people, tasks in progress, overdue tasks, and who has submitted a report today. Punch Times Today shows who has punched in, who is still working, and who has punched out.',
+        note: 'The people listed are those an admin has added to your team. Time at office includes breaks.',
         link: { label: 'Open Team Dashboard', to: '/manager/dashboard' },
       },
       {
@@ -294,6 +310,14 @@ const adminTopics = () => [
         text: 'Record leave, a half day or an absence for one person on one date.',
         note: 'Someone on leave is not given recurring tasks that day, and their unfinished tasks are not recorded as Missed.',
         link: { label: 'Open Attendance & Off Days', to: '/admin/attendance' },
+      },
+      {
+        key: 'attendance-history',
+        title: 'Attendance History',
+        icon: 'CalendarCheck',
+        text: 'Punch in and punch out times for the whole company, a month at a time. Start with everyone, then choose a person to see their days. Filter by department.',
+        note: 'A Miss-punch means the person punched in but did not punch out, so no time was recorded for that day. Time at office includes breaks, and a punch cannot be changed from this page.',
+        link: { label: 'Open Attendance History', to: '/admin/attendance/history' },
       },
     ],
   },

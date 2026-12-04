@@ -18,6 +18,7 @@ const CompanySetting = require('./CompanySetting');
 const CompanyOffDay = require('./CompanyOffDay');
 const AttendanceException = require('./AttendanceException');
 const Attendance = require('./Attendance');
+const WorkSession = require('./WorkSession');
 const Notification = require('./Notification');
 const TaskTemplate = require('./TaskTemplate');
 const TemplateMember = require('./TemplateMember');
@@ -138,6 +139,10 @@ User.hasMany(AttendanceException, { foreignKey: 'employee_id', as: 'attendanceEx
 Attendance.belongsTo(User, { foreignKey: 'employee_id', as: 'employee' });
 User.hasMany(Attendance, { foreignKey: 'employee_id', as: 'attendanceRecords' });
 
+// WorkSession (punch in / punch out) <-> User
+WorkSession.belongsTo(User, { foreignKey: 'employee_id', as: 'employee' });
+User.hasMany(WorkSession, { foreignKey: 'employee_id', as: 'workSessions' });
+
 // Notification <-> User
 Notification.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 User.hasMany(Notification, { foreignKey: 'user_id', as: 'notifications' });
@@ -174,6 +179,7 @@ module.exports = {
   CompanyOffDay,
   AttendanceException,
   Attendance,
+  WorkSession,
   Notification,
   TaskTemplate,
   TemplateMember,

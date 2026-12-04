@@ -31,6 +31,8 @@ const startServer = async () => {
       require('./services/notification.service').registerCleanupJob();
       require('./services/recurring.service').registerRecurringJob();
       require('./services/missed.service').registerMissedJob();
+      // At 23:00, a session never punched out is closed as a miss-punch.
+      require('./services/punch.service').registerPunchCloseJob();
       startJobs();
     });
   } catch (error) {

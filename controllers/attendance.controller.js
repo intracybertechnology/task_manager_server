@@ -1,10 +1,29 @@
 const asyncHandler = require('../utils/asyncHandler');
 const attendanceService = require('../services/attendance.service');
 const attendanceStatusService = require('../services/attendance-status.service');
+const punchService = require('../services/punch.service');
 
 // Admin live board for today (Present / Not yet / Absent / Other)
 const getTodayBoard = asyncHandler(async (req, res) => {
   const data = await attendanceStatusService.getTodayBoard();
+  res.status(200).json({ success: true, data });
+});
+
+// Admin: attendance and punch history for a month.
+//   ?month=YYYY-MM&employee_id=<id>   one person's days
+//   ?month=YYYY-MM[&department_id=]   one row per person
+const getAttendanceHistory = asyncHandler(async (req, res) => {
+  const month = req.query.month || require('../utils/clock').companyToday().slice(0, 7);
+  let data;
+  if (req.query.employee_id) {
+    data = await punchService.historyFor(req.query.employee_id, month);
+    const employee = await require('../models').User.findByPk(req.query.employee_id, {
+      attributes: ['id', 'first_name', 'last_name', 'email', 'role'],
+    });
+    data.employee = employee ? employee.toJSON() : null;
+  } else {
+    data = await punchService.adminMonthOverview({ month, department_id: req.query.department_id || null });
+  }
   res.status(200).json({ success: true, data });
 });
 
@@ -54,6 +73,7 @@ const removeAttendanceException = asyncHandler(async (req, res) => {
 module.exports = {
   getTodayBoard,
   setStatus,
+  getAttendanceHistory,
   listOffDays,
   addOffDay,
   bulkAddOffDays,

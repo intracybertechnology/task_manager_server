@@ -14,7 +14,7 @@
 
 const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
-const { Attendance, AttendanceException, CompanyOffDay, User, AuditLog } = require('../models');
+const { Attendance, AttendanceException, CompanyOffDay, User, AuditLog, WorkSession } = require('../models');
 const { logAudit } = require('./audit.service');
 const clock = require('../utils/clock');
 
@@ -413,6 +413,21 @@ const getTodayBoard = async (now = new Date()) => {
     };
   };
 
+  // Today's punch for each person, loaded once. Attached to every row the board
+  // sends, so the admin sees Punch In times beside the attendance.
+  const sessions = await WorkSession.findAll({ where: { date: today } });
+  const sessionMap = new Map(sessions.map((s) => [s.employee_id, s]));
+  const punchFor = (userId) => {
+    const s = sessionMap.get(userId);
+    if (!s) return null;
+    return {
+      status: s.status,
+      punched_in_at: s.punched_in_at,
+      punched_out_at: s.punched_out_at || null,
+      duration_seconds: s.duration_seconds ?? null,
+    };
+  };
+
   const present = [];
   const notYet = [];
   const absent = [];
@@ -433,6 +448,7 @@ const getTodayBoard = async (now = new Date()) => {
       cutoff_absence: isStickyAbsence(mark),
       absence_reason: isStickyAbsence(mark) ? mark.absence_reason || 'CUTOFF' : null,
       overridden: Boolean(mark?.cutoff_override_by),
+      punch: punchFor(u.id),
       ...annotate(u),
     };
     if (status === 'PRESENT') present.push(row);
@@ -465,6 +481,7 @@ const getTodayBoard = async (now = new Date()) => {
         marked_at: mark && !isStickyAbsence(mark) ? mark.marked_at : null,
         cutoff_absence: isStickyAbsence(mark),
         absence_reason: isStickyAbsence(mark) ? mark.absence_reason || 'CUTOFF' : null,
+        punch: punchFor(u.id),
         ...annotate(u),
       };
     }),
