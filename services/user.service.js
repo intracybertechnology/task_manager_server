@@ -31,9 +31,9 @@ const createUser = async (data, actorId) => {
     throw ApiError.badRequest('A user with this email already exists');
   }
 
+  // A new person can only be placed in a department that is still active.
   if (data.department_id) {
-    const dept = await Department.findByPk(data.department_id);
-    if (!dept) throw ApiError.badRequest('Invalid department ID');
+    await assertDepartmentCanBeAssigned(data.department_id, 'a new user');
   }
 
   const password_hash = await bcrypt.hash(data.password, 10);
@@ -85,7 +85,16 @@ const updateUser = async (id, data, actorId) => {
     if (data.first_name) user.first_name = data.first_name;
     if (data.last_name) user.last_name = data.last_name;
     if (data.role) user.role = data.role;
-    if (data.department_id !== undefined) user.department_id = data.department_id;
+
+    // Only a CHANGE of department is checked. Someone already in a deactivated
+    // department keeps it, and their account can still be edited; a deactivated
+    // department just cannot be chosen again.
+    if (data.department_id !== undefined && data.department_id !== user.department_id) {
+      if (data.department_id) {
+        await assertDepartmentCanBeAssigned(data.department_id, 'this user');
+      }
+      user.department_id = data.department_id;
+    }
     if (data.is_active !== undefined) user.is_active = data.is_active;
 
     if (data.password) {
@@ -168,16 +177,56 @@ const resetUserPassword = async (id, newPassword, actorId) => {
   return { id: user.id };
 };
 
-// Department Services
-const listDepartments = async () => {
+// ── Departments ──────────────────────────────────────────────────────────────
+// A department is deactivated, never deleted. Deleting one would silently take
+// the department away from its people (ON DELETE SET NULL) and leave a recurring
+// template pointing at nothing, because that link has no foreign key.
+//
+//   active     can be chosen for new users and new recurring templates
+//   inactive   kept for history. Existing users and templates keep working;
+//              it just cannot be chosen again.
+//
+// `includeInactive` is for the pages that manage departments or filter old
+// records by one. Pages that pick a department for something new leave it off.
+
+const listDepartments = async ({ includeInactive = false } = {}) => {
   return await Department.findAll({
+    where: includeInactive ? {} : { is_active: true },
     include: [{ model: User, as: 'users', attributes: ['id', 'first_name', 'last_name', 'role'] }],
     order: [['name', 'ASC']],
   });
 };
 
+// A department with this name already exists. Checked before the write so the
+// admin gets a message, not a database error about a unique index.
+const assertDepartmentNameIsFree = async (name, exceptId = null) => {
+  const existing = await Department.findOne({ where: { name } });
+  if (existing && existing.id !== exceptId) {
+    throw ApiError.badRequest(`A department named "${name}" already exists`);
+  }
+};
+
+// True when the department can still be chosen. One place answers the question
+// for everyone who assigns a department to something.
+const assertDepartmentCanBeAssigned = async (departmentId, what = 'it') => {
+  const dept = await Department.findByPk(departmentId);
+  if (!dept) throw ApiError.badRequest('Invalid department ID');
+  if (dept.is_active === false) {
+    throw ApiError.badRequest(
+      `The department "${dept.name}" is deactivated and cannot be chosen for ${what}. Reactivate ${what === 'it' ? 'the department' : 'it'} first.`
+    );
+  }
+  return dept;
+};
+
 const createDepartment = async (data, actorId) => {
-  const dept = await Department.create(data);
+  await assertDepartmentNameIsFree(data.name);
+
+  const dept = await Department.create({
+    name: data.name,
+    description: data.description || null,
+    is_active: true,
+  });
   await logAudit({
     actor_user_id: actorId,
     action: 'CREATE_DEPARTMENT',
@@ -192,16 +241,34 @@ const updateDepartment = async (id, data, actorId) => {
   const dept = await Department.findByPk(id);
   if (!dept) throw ApiError.notFound('Department not found');
 
+  if (data.name !== undefined && data.name !== dept.name) {
+    await assertDepartmentNameIsFree(data.name, dept.id);
+  }
+
   const old_values = dept.toJSON();
-  await dept.update(data);
+
+  const wasActive = dept.is_active !== false;
+  const willBeActive = data.is_active === undefined ? wasActive : data.is_active;
+
+  // Only the fields an edit may change. The validator already dropped the rest;
+  // naming them here means a new column can never be written by accident.
+  if (data.name !== undefined) dept.name = data.name;
+  if (data.description !== undefined) dept.description = data.description || null;
+  if (data.is_active !== undefined) dept.is_active = data.is_active;
+  await dept.save();
+
+  // Deactivating and reactivating are recorded as their own actions, so the
+  // audit log can be read for "who retired this department and when".
+  const switched = wasActive !== willBeActive;
+  const userCount = (await User.count({ where: { department_id: dept.id } })) || 0;
 
   await logAudit({
     actor_user_id: actorId,
-    action: 'UPDATE_DEPARTMENT',
+    action: switched ? (willBeActive ? 'ACTIVATE_DEPARTMENT' : 'DEACTIVATE_DEPARTMENT') : 'UPDATE_DEPARTMENT',
     entity_type: 'DEPARTMENT',
     entity_id: dept.id,
     old_values,
-    new_values: dept.toJSON(),
+    new_values: { ...dept.toJSON(), users_affected: userCount },
   });
 
   return dept;
@@ -224,4 +291,5 @@ module.exports = {
   listDepartments,
   createDepartment,
   updateDepartment,
+  assertDepartmentCanBeAssigned,
 };

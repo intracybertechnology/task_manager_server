@@ -21,6 +21,17 @@ const updateProject = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, message: 'Project updated successfully', data: project });
 });
 
+// A project is never deleted. It is put on hold, and brought back.
+const activateProject = asyncHandler(async (req, res) => {
+  const project = await projectService.activateProject(req.params.id, req.user);
+  res.status(200).json({ success: true, message: 'Project activated', data: project });
+});
+
+const deactivateProject = asyncHandler(async (req, res) => {
+  const project = await projectService.deactivateProject(req.params.id, req.user);
+  res.status(200).json({ success: true, message: 'Project deactivated', data: project });
+});
+
 const addProjectMember = asyncHandler(async (req, res) => {
   const project = await projectService.addProjectMember(req.params.id, req.body.employee_id, req.user);
   res.status(200).json({ success: true, message: 'Member added to project', data: project });
@@ -36,6 +47,8 @@ module.exports = {
   getProjectById,
   createProject,
   updateProject,
+  activateProject,
+  deactivateProject,
   addProjectMember,
   removeProjectMember,
 };

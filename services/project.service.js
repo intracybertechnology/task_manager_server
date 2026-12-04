@@ -150,6 +150,66 @@ const updateProject = async (id, data, user) => {
   return await getProjectById(project.id, user);
 };
 
+// ── Active / on hold ─────────────────────────────────────────────────────────
+// A project is never deleted. Deleting one would take the project away from
+// every task and every logged worklog entry in it (both are ON DELETE SET
+// NULL), and the hours-by-project figures would lose that history for good.
+//
+// A project is retired by putting it on hold and brought back by reactivating.
+// Nothing is hidden by this: the project, its tasks and its logged hours stay
+// exactly where they were, on every page. The one number that moves is "active
+// projects" on the Overview page, which counts projects with status ACTIVE.
+//
+// ON_HOLD is the parked state. PLANNING and COMPLETED are real stages of the
+// work and are left alone by this toggle; they can still be chosen by editing
+// the project.
+const PARKED_STATUS = 'ON_HOLD';
+
+const isProjectParked = (project) => project.status === PARKED_STATUS;
+
+// Can the Deactivate button be used on this project? Only on one that is in
+// use. A planned or completed project is not "active", so the button would not
+// mean anything there; editing its status is the right tool.
+const canBeDeactivated = (project) => project.status === 'ACTIVE';
+
+const setProjectActive = async (id, user, active) => {
+  const project = await Project.findByPk(id);
+  if (!project) throw ApiError.notFound('Project not found');
+
+  // Same rule as an edit: an admin, or the manager who created it.
+  if (user.role !== 'ADMIN' && project.created_by !== user.id) {
+    throw ApiError.forbidden('Only an admin or the project creator can change this project');
+  }
+
+  const old_status = project.status;
+  if (active === !isProjectParked(project)) {
+    return getProjectById(project.id, user); // already there: nothing to do, nothing to log
+  }
+  if (active === false && !canBeDeactivated(project)) {
+    throw ApiError.badRequest(
+      `Only an active project can be deactivated. This one is ${old_status.toLowerCase().replace('_', ' ')}; edit it to change its status.`
+    );
+  }
+
+  // A parked project comes back as ACTIVE.
+  project.status = active ? 'ACTIVE' : PARKED_STATUS;
+  await project.save();
+
+  await logAudit({
+    actor_user_id: user.id,
+    action: active ? 'ACTIVATE_PROJECT' : 'DEACTIVATE_PROJECT',
+    entity_type: 'PROJECT',
+    entity_id: project.id,
+    old_values: { status: old_status },
+    new_values: { status: project.status },
+  });
+
+  return getProjectById(project.id, user);
+};
+
+const activateProject = async (id, user) => setProjectActive(id, user, true);
+const deactivateProject = async (id, user) => setProjectActive(id, user, false);
+
 const addProjectMember = async (projectId, employeeId, actor) => {
   const project = await Project.findByPk(projectId);
   if (!project) throw ApiError.notFound('Project not found');
@@ -207,6 +267,8 @@ module.exports = {
   getProjectById,
   createProject,
   updateProject,
+  activateProject,
+  deactivateProject,
   addProjectMember,
   removeProjectMember,
 };

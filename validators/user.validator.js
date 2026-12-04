@@ -35,11 +35,26 @@ const setManagerTeamSchema = {
   }),
 };
 
+// A department name with no letters in it is not a name. Trimmed here, so a
+// name typed as "  Finance  " is stored and compared as "Finance".
+const departmentName = (message) =>
+  z.string().trim().min(2, message).max(100, 'Department name must be 100 characters or fewer');
+
 const createDepartmentSchema = {
   body: z.object({
-    name: z.string().min(2, 'Department name is required'),
-    description: z.string().optional(),
+    name: departmentName('Department name is required'),
+    description: z.string().max(1000, 'Description must be 1000 characters or fewer').nullable().optional(),
   }),
+};
+
+// Only these three fields may ever be written by an update. Anything else in
+// the request body is dropped rather than passed to the database.
+const updateDepartmentSchema = {
+  body: z.object({
+    name: departmentName('Department name must be at least 2 characters').optional(),
+    description: z.string().max(1000, 'Description must be 1000 characters or fewer').nullable().optional(),
+    is_active: z.boolean().optional(),
+  }).strict(),
 };
 
 module.exports = {
@@ -48,4 +63,5 @@ module.exports = {
   resetPasswordSchema,
   setManagerTeamSchema,
   createDepartmentSchema,
+  updateDepartmentSchema,
 };

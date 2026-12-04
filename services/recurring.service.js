@@ -103,8 +103,24 @@ const setMembers = async (templateId, members, transaction) => {
   }
 };
 
+// A template may only be pointed at a department that exists and is still
+// active. A deactivated one would go on generating a task that is given to
+// nobody, quietly, every day. (Before this check the department was not looked
+// up at all, so an unknown id was accepted too.)
+const assertTemplateDepartment = async (departmentId) => {
+  if (!departmentId) return;
+  const dept = await Department.findByPk(departmentId, { attributes: ['id', 'name', 'is_active'] });
+  if (!dept) throw ApiError.badRequest('Choose a department that exists, or leave it as None');
+  if (dept.is_active === false) {
+    throw ApiError.badRequest(
+      `The department "${dept.name}" is deactivated, so a template cannot be given to it. Reactivate the department first.`
+    );
+  }
+};
+
 const createTemplate = async (data, actorId) => {
   const clean = validateTemplateInput(data);
+  await assertTemplateDepartment(clean.department_id);
   const transaction = await sequelize.transaction();
   let template;
   try {
@@ -130,6 +146,7 @@ const updateTemplate = async (id, data, actorId) => {
   const template = await TaskTemplate.findByPk(id);
   if (!template) throw ApiError.notFound('Template not found');
   const clean = validateTemplateInput({ ...template.toJSON(), ...data });
+  await assertTemplateDepartment(clean.department_id);
   const transaction = await sequelize.transaction();
   try {
     await template.update(clean, { transaction });
