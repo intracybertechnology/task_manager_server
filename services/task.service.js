@@ -10,6 +10,7 @@ const {
   Project,
   ManagerEmployeeAccess,
   Department,
+  TaskFollowup,
   sequelize,
 } = require('../models');
 const { logAudit } = require('./audit.service');
@@ -158,6 +159,13 @@ const listTasks = async (user, query = {}) => {
     where.due_date = { [Op.lt]: localDate };
   }
 
+  // A follow-up is the manager's reminder, so only a manager or an admin sees
+  // it. An employee never does: it is not shown on their pages.
+  const followupInclude =
+    user.role === 'MANAGER' || user.role === 'ADMIN'
+      ? [{ model: TaskFollowup, as: 'followup', attributes: ['id', 'due_date', 'note', 'status', 'notified_at', 'completed_at', 'set_by'] }]
+      : [];
+
   const include = [
     { model: Project, as: 'project', attributes: ['id', 'name'] },
     { model: User, as: 'creator', attributes: ['id', 'first_name', 'last_name', 'email'] },
@@ -178,6 +186,7 @@ const listTasks = async (user, query = {}) => {
       as: 'comments',
       include: [{ model: User, as: 'author', attributes: ['id', 'first_name', 'last_name', 'email'] }],
     },
+    ...followupInclude,
   ];
 
   if (user.role === 'ADMIN') {
@@ -196,6 +205,18 @@ const listTasks = async (user, query = {}) => {
     // Employee: returns tasks assigned to them
     const tasks = await Task.findAll({ where, include, order: [['createdAt', 'DESC']] });
     eligible = tasks.filter(t => t.assignees.some(a => a.employee_id === user.id));
+  }
+
+  // "Follow-ups due": this manager's own follow-ups whose date has arrived and
+  // that are still waiting to be marked done. An admin sees everyone's.
+  if (query.followup === 'due') {
+    const today = clock.companyToday();
+    eligible = eligible.filter((t) => {
+      const f = t.followup;
+      if (!f || f.status === 'DONE') return false;
+      if (user.role !== 'ADMIN' && f.set_by !== user.id) return false;
+      return String(f.due_date).slice(0, 10) <= today;
+    });
   }
 
   // A per-task summary of individual assignee progress. The task has no single
@@ -523,6 +544,13 @@ const getTaskById = async (id, user) => {
     }
   }
 
+  // The follow-up is the manager's reminder. Attached here, after the access
+  // check, for a manager or an admin only. An employee opening the same task
+  // is never shown it.
+  if (user.role === 'MANAGER' || user.role === 'ADMIN') {
+    task.setDataValue('followup', await require('./followup.service').forTask(task.id));
+  }
+
   return task;
 };
 
@@ -638,15 +666,61 @@ const removeAssignee = async (taskId, assigneeId, user) => {
   return { success: true, message: 'Assignee removed' };
 };
 
+// ── Who may change an assignment's status ─────────────────────────────────────
+//
+// A pure rule, given the facts, so it can be tested without a database.
+//   allowed  true | false
+//   reason   when refused, which rule refused
+//     not_assigned   an employee tried to change someone else's assignment
+//     outside_team   a manager tried to change the status of someone who is not
+//                    in their team, on a task they did not create
+//
+// Who may:
+//   admin              anyone
+//   the assigned person   their own assignment, whatever their role
+//   manager            someone in their team, OR anyone on a task they created
+const mayChangeStatus = ({ role, userId, assigneeEmployeeId, taskCreatorId, inTeam }) => {
+  if (role === 'ADMIN') return { allowed: true };
+  // Your own assignment is yours to update, whatever your role.
+  if (assigneeEmployeeId === userId) return { allowed: true };
+  if (role === 'EMPLOYEE') return { allowed: false, reason: 'not_assigned' };
+  if (role === 'MANAGER') {
+    if (taskCreatorId === userId) return { allowed: true };
+    if (inTeam === true) return { allowed: true };
+  }
+  // A manager outside the team who did not create the task, or a role the rule
+  // does not know.
+  return { allowed: false, reason: 'outside_team' };
+};
+
 const updateAssignmentStatus = async (assigneeId, newStatus, note, user) => {
   const assignee = await TaskAssignee.findByPk(assigneeId, {
     include: [{ model: Task, as: 'task' }],
   });
   if (!assignee) throw ApiError.notFound('Task assignment not found');
 
-  // Authorization check: Must be the assigned employee, manager creator, or admin
-  if (user.role === 'EMPLOYEE' && assignee.employee_id !== user.id) {
-    throw ApiError.forbidden('You can only update your own task assignment progress');
+  // Who may change a status: the assigned person, a manager whose team the
+  // person is in or who created the task, or an admin. Everyone else is refused.
+  // (Until now only the employee case was checked, so a manager could change the
+  // status of any assignment in the company.)
+  const verdict = mayChangeStatus({
+    role: user.role,
+    userId: user.id,
+    assigneeEmployeeId: assignee.employee_id,
+    taskCreatorId: assignee.task.created_by,
+    // Only asked when it can matter: a manager who is not the assigned person
+    // and did not create the task.
+    inTeam:
+      user.role === 'MANAGER' && assignee.task.created_by !== user.id
+        ? Boolean(await ManagerEmployeeAccess.findOne({ where: { manager_id: user.id, employee_id: assignee.employee_id } }))
+        : false,
+  });
+  if (!verdict.allowed) {
+    throw ApiError.forbidden(
+      verdict.reason === 'not_assigned'
+        ? 'You can only update your own task assignment progress'
+        : 'You can change the status of your own team members, or on a task you created.'
+    );
   }
 
   const oldStatus = assignee.status;
@@ -684,6 +758,10 @@ const updateAssignmentStatus = async (assigneeId, newStatus, note, user) => {
       new_values: { status: newStatus },
       transaction,
     });
+
+    // If this finished the task, its follow-up is done too (rule 2.4). It joins
+    // this transaction, so the two are one change.
+    await require('./followup.service').closeIfTaskFinished(assignee.task_id, { transaction });
 
     await transaction.commit();
 
@@ -733,6 +811,8 @@ const addComment = async (taskId, commentText, assigneeId, user) => {
 };
 
 module.exports = {
+  // pure rule, for tests
+  mayChangeStatus,
   createTask,
   listTasks,
   getMyTasks,

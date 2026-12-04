@@ -1,6 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const taskService = require('../services/task.service');
 const taskTimeService = require('../services/task-time.service');
+const followupService = require('../services/followup.service');
 
 const createTask = asyncHandler(async (req, res) => {
   const task = await taskService.createTask(req.body, req.user);
@@ -74,6 +75,19 @@ const getTimeChanges = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data });
 });
 
+// ── Follow-ups: a manager's reminder to come back to a task ──────────────────
+// Set or replace the follow-up on a task. One per task.
+const setFollowup = asyncHandler(async (req, res) => {
+  const data = await followupService.setFollowup({ taskId: req.params.id, dueDate: req.body.due_date, note: req.body.note }, req.user);
+  res.status(200).json({ success: true, message: data.replaced ? 'Follow-up updated' : 'Follow-up set', data });
+});
+
+// Mark a follow-up done. Only whoever set it, or an admin.
+const markFollowupDone = asyncHandler(async (req, res) => {
+  const data = await followupService.markDone(req.params.id, req.user);
+  res.status(200).json({ success: true, message: 'Follow-up marked done', data });
+});
+
 module.exports = {
   createTask,
   listTasks,
@@ -87,4 +101,6 @@ module.exports = {
   addComment,
   editAssignmentTime,
   getTimeChanges,
+  setFollowup,
+  markFollowupDone,
 };

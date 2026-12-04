@@ -1,31 +1,12 @@
 const bcrypt = require('bcryptjs');
-const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
 const { User, Department, ManagerEmployeeAccess, sequelize } = require('../models');
 const { logAudit } = require('./audit.service');
+const team = require('./team.service');
 
-const listUsers = async ({ role, department_id, is_active, search }) => {
-  const where = {};
-  if (role) where.role = role;
-  if (department_id) where.department_id = department_id;
-  if (is_active !== undefined) where.is_active = is_active;
-  if (search) {
-    where[Op.or] = [
-      { first_name: { [Op.like]: `%${search}%` } },
-      { last_name: { [Op.like]: `%${search}%` } },
-      { email: { [Op.like]: `%${search}%` } },
-    ];
-  }
-
-  const users = await User.findAll({
-    where,
-    attributes: { exclude: ['password_hash'] },
-    include: [{ model: Department, as: 'department', attributes: ['id', 'name'] }],
-    order: [['first_name', 'ASC']],
-  });
-
-  return users;
-};
+// The user list, with its filters, now lives in the team service so that the
+// Manager column and the "without a manager" filter sit beside the rules.
+const listUsers = team.listUsersWithManager;
 
 const getUserById = async (id) => {
   const user = await User.findByPk(id, {
@@ -79,62 +60,95 @@ const createUser = async (data, actorId) => {
   return created;
 };
 
+// What an edit to an account did to that person's team. Told to the admin.
+const teamEffect = (result) =>
+  result && result.action !== 'keep'
+    ? { action: result.action, detached: result.detached || [], unlinked: Boolean(result.unlinked) }
+    : null;
+
 const updateUser = async (id, data, actorId) => {
-  const user = await User.findByPk(id);
-  if (!user) throw ApiError.notFound('User not found');
+  // One transaction: the account and its team links change together or not at all.
+  const transaction = await sequelize.transaction();
+  try {
+    const user = await User.findByPk(id, { transaction });
+    if (!user) throw ApiError.notFound('User not found');
 
-  const old_values = user.toJSON();
-  delete old_values.password_hash;
+    const old_values = user.toJSON();
+    delete old_values.password_hash;
 
-  if (data.email && data.email.toLowerCase().trim() !== user.email) {
-    const existing = await User.findOne({ where: { email: data.email.toLowerCase().trim() } });
-    if (existing) throw ApiError.badRequest('Email is already in use');
-    user.email = data.email.toLowerCase().trim();
+    if (data.email && data.email.toLowerCase().trim() !== user.email) {
+      const existing = await User.findOne({ where: { email: data.email.toLowerCase().trim() }, transaction });
+      if (existing) throw ApiError.badRequest('Email is already in use');
+      user.email = data.email.toLowerCase().trim();
+    }
+
+    if (data.first_name) user.first_name = data.first_name;
+    if (data.last_name) user.last_name = data.last_name;
+    if (data.role) user.role = data.role;
+    if (data.department_id !== undefined) user.department_id = data.department_id;
+    if (data.is_active !== undefined) user.is_active = data.is_active;
+
+    if (data.password) {
+      user.password_hash = await bcrypt.hash(data.password, 10);
+    }
+
+    await user.save({ transaction });
+
+    const new_values = user.toJSON();
+    delete new_values.password_hash;
+
+    // The team follows the account (one-manager rules): a manager who stops
+    // being one loses their team; a person who stops being an employee leaves theirs.
+    const teamChange = teamEffect(
+      await team.afterAccountChange({ before: old_values, after: new_values }, actorId, { transaction })
+    );
+
+    await logAudit({
+      actor_user_id: actorId,
+      action: 'UPDATE_USER',
+      entity_type: 'USER',
+      entity_id: user.id,
+      old_values,
+      new_values: teamChange ? { ...new_values, team: teamChange } : new_values,
+      transaction,
+    });
+
+    await transaction.commit();
+    return { ...new_values, team: teamChange };
+  } catch (error) {
+    await transaction.rollback();
+    throw error;
   }
-
-  if (data.first_name) user.first_name = data.first_name;
-  if (data.last_name) user.last_name = data.last_name;
-  if (data.role) user.role = data.role;
-  if (data.department_id !== undefined) user.department_id = data.department_id;
-  if (data.is_active !== undefined) user.is_active = data.is_active;
-
-  if (data.password) {
-    user.password_hash = await bcrypt.hash(data.password, 10);
-  }
-
-  await user.save();
-
-  const new_values = user.toJSON();
-  delete new_values.password_hash;
-
-  await logAudit({
-    actor_user_id: actorId,
-    action: 'UPDATE_USER',
-    entity_type: 'USER',
-    entity_id: user.id,
-    old_values,
-    new_values,
-  });
-
-  return new_values;
 };
 
 const toggleUserStatus = async (id, actorId) => {
-  const user = await User.findByPk(id);
-  if (!user) throw ApiError.notFound('User not found');
+  const transaction = await sequelize.transaction();
+  try {
+    const user = await User.findByPk(id, { transaction });
+    if (!user) throw ApiError.notFound('User not found');
 
-  user.is_active = !user.is_active;
-  await user.save();
+    const before = user.toJSON();
+    user.is_active = !user.is_active;
+    await user.save({ transaction });
 
-  await logAudit({
-    actor_user_id: actorId,
-    action: user.is_active ? 'ACTIVATE_USER' : 'DEACTIVATE_USER',
-    entity_type: 'USER',
-    entity_id: user.id,
-    new_values: { is_active: user.is_active },
-  });
+    // Deactivating a manager detaches their people: they now have no manager.
+    const teamChange = teamEffect(await team.afterAccountChange({ before, after: user.toJSON() }, actorId, { transaction }));
 
-  return { id: user.id, is_active: user.is_active };
+    await logAudit({
+      actor_user_id: actorId,
+      action: user.is_active ? 'ACTIVATE_USER' : 'DEACTIVATE_USER',
+      entity_type: 'USER',
+      entity_id: user.id,
+      new_values: teamChange ? { is_active: user.is_active, team: teamChange } : { is_active: user.is_active },
+      transaction,
+    });
+
+    await transaction.commit();
+    return { id: user.id, is_active: user.is_active, team: teamChange };
+  } catch (error) {
+    await transaction.rollback();
+    throw error;
+  }
 };
 
 const resetUserPassword = async (id, newPassword, actorId) => {
@@ -152,62 +166,6 @@ const resetUserPassword = async (id, newPassword, actorId) => {
   });
 
   return { id: user.id };
-};
-
-// Manager Employee Access Mapping
-const getManagerTeam = async (managerId) => {
-  const manager = await User.findByPk(managerId, {
-    include: [
-      {
-        model: User,
-        as: 'managedEmployees',
-        attributes: { exclude: ['password_hash'] },
-        include: [{ model: Department, as: 'department', attributes: ['id', 'name'] }],
-      },
-    ],
-  });
-
-  if (!manager) throw ApiError.notFound('Manager not found');
-  return manager.managedEmployees || [];
-};
-
-const setManagerTeam = async (managerId, employeeIds, actorId) => {
-  const manager = await User.findByPk(managerId);
-  if (!manager) throw ApiError.notFound('Manager not found');
-  if (manager.role !== 'MANAGER' && manager.role !== 'ADMIN') {
-    throw ApiError.badRequest('User must have MANAGER or ADMIN role to have team members');
-  }
-
-  const transaction = await sequelize.transaction();
-  try {
-    await ManagerEmployeeAccess.destroy({
-      where: { manager_id: managerId },
-      transaction,
-    });
-
-    if (employeeIds && employeeIds.length > 0) {
-      const records = employeeIds.map((empId) => ({
-        manager_id: managerId,
-        employee_id: empId,
-      }));
-      await ManagerEmployeeAccess.bulkCreate(records, { transaction });
-    }
-
-    await logAudit({
-      actor_user_id: actorId,
-      action: 'SET_MANAGER_TEAM',
-      entity_type: 'MANAGER_TEAM',
-      entity_id: managerId,
-      new_values: { employee_ids: employeeIds },
-      transaction,
-    });
-
-    await transaction.commit();
-    return await getManagerTeam(managerId);
-  } catch (error) {
-    await transaction.rollback();
-    throw error;
-  }
 };
 
 // Department Services
@@ -256,8 +214,13 @@ module.exports = {
   updateUser,
   toggleUserStatus,
   resetUserPassword,
-  getManagerTeam,
-  setManagerTeam,
+  // Teams follow the one-manager rules. They are written here, but live in
+  // services/team.service.js, which is the only place that changes them.
+  getManagerTeam: team.getManagerTeam,
+  setManagerTeam: team.setManagerTeam,
+  previewTeam: team.previewTeam,
+  withoutManager: team.withoutManager,
+  countWithoutManager: team.countWithoutManager,
   listDepartments,
   createDepartment,
   updateDepartment,

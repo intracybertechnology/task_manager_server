@@ -15,6 +15,8 @@ router.use(authenticate);
 
 // List and get user (Admin and Manager can view lists, Manager to select assignees)
 router.get('/', authorize('ADMIN', 'MANAGER'), userController.listUsers);
+// How many active employees have no manager. The admin's dashboard warning.
+router.get('/without-manager/count', authorize('ADMIN'), userController.countWithoutManager);
 // F0.4 S3: profile detail is admin/manager only; previously any user could read any profile.
 router.get('/:id', authorize('ADMIN', 'MANAGER'), userController.getUserById);
 
@@ -36,6 +38,13 @@ router.post(
   authorize('ADMIN'),
   validate(setManagerTeamSchema),
   userController.setManagerTeam
+);
+// What saving this team would do. Not saved.
+router.post(
+  '/:id/team/preview',
+  authorize('ADMIN'),
+  validate(setManagerTeamSchema),
+  userController.previewManagerTeam
 );
 
 module.exports = router;

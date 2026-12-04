@@ -6,10 +6,20 @@ const listUsers = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: users });
 });
 
-const getUserById = asyncHandler(async (req, res) => {
-  const user = await userService.getUserById(req.params.id);
-  res.status(200).json({ success: true, data: user });
+// How many active employees have no manager. For the warning on the dashboard.
+const countWithoutManager = asyncHandler(async (req, res) => {
+  const count = await userService.countWithoutManager();
+  res.status(200).json({ success: true, data: { count } });
 });
+
+const getUserById = async (req, res, next) => {
+  try {
+    const user = await userService.getUserById(req.params.id);
+    res.status(200).json({ success: true, data: user });
+  } catch (err) {
+    next(err);
+  }
+};
 
 const createUser = asyncHandler(async (req, res) => {
   const user = await userService.createUser(req.body, req.user.id);
@@ -37,12 +47,19 @@ const getManagerTeam = asyncHandler(async (req, res) => {
 });
 
 const setManagerTeam = asyncHandler(async (req, res) => {
-  const team = await userService.setManagerTeam(req.params.id, req.body.employee_ids, req.user.id);
-  res.status(200).json({ success: true, message: 'Manager team updated successfully', data: team });
+  const result = await userService.setManagerTeam(req.params.id, req.body.employee_ids, req.user.id);
+  res.status(200).json({ success: true, message: 'Manager team updated successfully', data: result });
+});
+
+// What saving this team would do, without saving it: who would move from another manager.
+const previewManagerTeam = asyncHandler(async (req, res) => {
+  const preview = await userService.previewTeam(req.params.id, req.body.employee_ids);
+  res.status(200).json({ success: true, data: preview });
 });
 
 module.exports = {
   listUsers,
+  countWithoutManager,
   getUserById,
   createUser,
   updateUser,
@@ -50,4 +67,5 @@ module.exports = {
   resetUserPassword,
   getManagerTeam,
   setManagerTeam,
+  previewManagerTeam,
 };

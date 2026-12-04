@@ -50,10 +50,20 @@ const addAssigneesSchema = {
   }),
 };
 
+// Setting a follow-up. The date's shape is checked here; whether it is a real
+// calendar day (30 Feb, for example) is checked in the service.
+const setFollowupSchema = {
+  body: z.object({
+    due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date for the follow-up'),
+    note: z.string().max(1000, 'Keep the note under 1000 characters').nullable().optional(),
+  }),
+};
+
 module.exports = {
   createTaskSchema,
   updateTaskSchema,
   updateAssignmentStatusSchema,
   addCommentSchema,
   addAssigneesSchema,
+  setFollowupSchema,
 };

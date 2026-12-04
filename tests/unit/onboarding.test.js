@@ -70,10 +70,12 @@ for (const role of ROLES) {
   });
 
   test(`${role}: every icon name is one the page can draw`, () => {
-    // The names the guide component imports. Keep in step with its ICONS map.
+    // The names the guide component imports. Keep in step with its ICONS map
+    // (client/src/components/ui/how-it-works.jsx).
     const DRAWABLE = [
       'CalendarCheck', 'CheckSquare', 'FileText', 'Users', 'LayoutDashboard', 'Sun', 'Clock', 'Calendar',
       'Bell', 'KeyRound', 'Building2', 'Tags', 'Repeat', 'AlertTriangle', 'UserX', 'CalendarDays', 'ShieldAlert',
+      'BellRing', 'Network',
     ];
     const guide = getGuide(asOf(role));
     for (const s of [...guide.steps, ...everyTopic(guide)]) {

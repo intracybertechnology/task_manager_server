@@ -168,6 +168,15 @@ const tasksMissed = safe(async ({ date, byEmployee }) => {
   });
 });
 
+// A follow-up reached its date. Told to whoever set it, with a link to the task.
+// Sent by the follow-up service after it has committed the NOTIFIED row.
+const followUpDue = safe(async ({ toUserId, followup, task }) => {
+  await notifyUser({
+    userId: toUserId,
+    ...require('./followup.service').notificationFor(followup, task),
+  });
+});
+
 // Login digest: today's outstanding task count and a reminder to mark attendance.
 // At most one of each type per person per day, however many times they log in.
 const loginDigest = async ({ user }) => {
@@ -228,5 +237,6 @@ module.exports = {
   attendanceStatusChanged,
   attendanceAbsenceRemoved,
   templateGenerated,
+  followUpDue,
   loginDigest,
 };

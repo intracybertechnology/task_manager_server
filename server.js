@@ -33,6 +33,8 @@ const startServer = async () => {
       require('./services/missed.service').registerMissedJob();
       // At 23:00, a session never punched out is closed as a miss-punch.
       require('./services/punch.service').registerPunchCloseJob();
+      // At 09:00, follow-ups whose date has arrived are sent to their manager.
+      require('./services/followup.service').registerFollowupJob();
       startJobs();
     });
   } catch (error) {

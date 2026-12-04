@@ -10,6 +10,7 @@ const {
   updateAssignmentStatusSchema,
   addCommentSchema,
   addAssigneesSchema,
+  setFollowupSchema,
 } = require('../validators/task.validator');
 
 router.use(authenticate);
@@ -18,6 +19,22 @@ router.use(authenticate);
 router.get('/my-tasks', taskController.getMyTasks);
 router.get('/my-today', taskController.getMyToday);
 router.get('/time-history/:taskId', taskController.getTimeChanges);
+
+// ── Follow-ups (Manager or Admin) ────────────────────────────────────────────
+// A manager's reminder to come back to a task. Who may act on one is decided by
+// the service: the task-open check for setting, the setter-or-admin rule for
+// marking done.
+router.post(
+  '/:id/followup',
+  authorize('ADMIN', 'MANAGER'),
+  validate(setFollowupSchema),
+  taskController.setFollowup
+);
+router.patch(
+  '/followups/:id/done',
+  authorize('ADMIN', 'MANAGER'),
+  taskController.markFollowupDone
+);
 
 // List & My Tasks
 router.get('/', taskController.listTasks);

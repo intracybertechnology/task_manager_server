@@ -270,13 +270,17 @@ const previewTeam = async (managerId, employeeIds) => {
 // ── When an account changes ───────────────────────────────────────────────────
 
 // Applies the one-manager rules after someone's role or active flag changed.
-// Returns { detached: [...names], unlinked: true|false } for the admin to be told.
-const afterAccountChange = async ({ before, after }, actorId) => {
+// Returns { action, detached, unlinked } for the admin to be told:
+//   detached  [{ id, name }] people who have just lost their manager
+//   unlinked  true when this person was removed from a manager's team
+//
+// Pass the transaction the account change is in, so the two are one change: the
+// team can never disagree with the account.
+const afterAccountChange = async ({ before, after }, actorId, { transaction: given } = {}) => {
   const action = onAccountChange({ before, after });
   if (action.action === 'keep') return { action: 'keep', detached: [], unlinked: false };
 
-  const transaction = await sequelize.transaction();
-  try {
+  const run = async (transaction) => {
     if (action.action === 'unlink') {
       await ManagerEmployeeAccess.destroy({ where: { employee_id: after.id }, transaction });
       await logAudit({
@@ -287,7 +291,6 @@ const afterAccountChange = async ({ before, after }, actorId) => {
         new_values: { reason: 'no longer an employee' },
         transaction,
       });
-      await transaction.commit();
       return { action: 'unlink', detached: [], unlinked: true };
     }
 
@@ -300,16 +303,28 @@ const afterAccountChange = async ({ before, after }, actorId) => {
       detached = people.map((p) => ({ id: p.id, name: `${p.first_name} ${p.last_name}` }));
       await ManagerEmployeeAccess.destroy({ where: { manager_id: after.id }, transaction });
     }
+    // The true cause, for the audit log. Deactivation counts first: an account
+    // can lose its role and its access in one edit, and the deactivation is
+    // what stopped this person working.
+    const reason = after.is_active === false ? 'manager deactivated' : 'no longer a manager';
     await logAudit({
       actor_user_id: actorId,
       action: 'EMPLOYEE_DETACHED',
       entity_type: 'MANAGER_TEAM',
       entity_id: after.id,
-      new_values: { reason: after.is_active === false ? 'manager deactivated' : 'no longer a manager', employee_ids: ids },
+      new_values: { reason, employee_ids: ids },
       transaction,
     });
-    await transaction.commit();
     return { action: 'detach', detached, unlinked: false };
+  };
+
+  if (given) return run(given);
+
+  const transaction = await sequelize.transaction();
+  try {
+    const result = await run(transaction);
+    await transaction.commit();
+    return result;
   } catch (error) {
     await transaction.rollback();
     throw error;
@@ -375,7 +390,12 @@ const listUsers = async ({ role, department_id, is_active, search, no_manager } 
       { email: { [Op.like]: `%${search}%` } },
     ];
   }
+  // "Without a manager": active employees who have no manager. The same people
+  // the dashboard counts, so the number the admin clicks is the number they see.
+  // (A manager or an admin having no manager is normal, so they are not listed.)
   if (String(no_manager) === 'true') {
+    where.role = 'EMPLOYEE';
+    where.is_active = true;
     where.id = { [Op.notIn]: sequelize.literal('(SELECT employee_id FROM manager_employee_access)') };
   }
 

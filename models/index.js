@@ -24,6 +24,7 @@ const TaskTemplate = require('./TaskTemplate');
 const TemplateMember = require('./TemplateMember');
 const TaskTimeChange = require('./TaskTimeChange');
 const TaskLibrary = require('./TaskLibrary');
+const TaskFollowup = require('./TaskFollowup');
 // Department <-> User
 Department.hasMany(User, { foreignKey: 'department_id', as: 'users' });
 User.belongsTo(Department, { foreignKey: 'department_id', as: 'department' });
@@ -158,6 +159,11 @@ TaskTemplate.belongsTo(Project, { foreignKey: 'project_id', as: 'project' });
 // A generated task points back to its template.
 Task.belongsTo(TaskTemplate, { foreignKey: 'template_id', as: 'template' });
 
+// Task <-> TaskFollowup: one reminder per task, for whoever set it.
+Task.hasOne(TaskFollowup, { foreignKey: 'task_id', as: 'followup' });
+TaskFollowup.belongsTo(Task, { foreignKey: 'task_id', as: 'task' });
+TaskFollowup.belongsTo(User, { foreignKey: 'set_by', as: 'setter' });
+
 module.exports = {
   sequelize,
   User,
@@ -185,4 +191,5 @@ module.exports = {
   TemplateMember,
   TaskTimeChange,
   TaskLibrary,
+  TaskFollowup,
 };
